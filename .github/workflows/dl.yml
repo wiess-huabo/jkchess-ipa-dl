@@ -1,0 +1,21 @@
+name: dl
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: 'download url'
+        required: true
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download
+        run: |
+          curl -sSL --max-time 540 -o jkchess.ipa "${{ github.event.inputs.url }}"
+          ls -la jkchess.ipa
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jkchess-ipa
+          path: jkchess.ipa
+          retention-days: 7
