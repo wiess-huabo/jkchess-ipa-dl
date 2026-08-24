@@ -9,12 +9,35 @@ jobs:
   fetch:
     runs-on: ubuntu-latest
     steps:
-      - name: Download
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install
+        run: pip install -q cloudscraper
+      - name: Fetch
         run: |
-          curl -sSL --max-time 540 -o jkchess.ipa "${{ github.event.inputs.url }}"
-          ls -la jkchess.ipa
-      - name: Upload artifact
-        uses: actions/upload-artifact@v4
+          python - <<'PYEOF'
+          import cloudscraper, os
+          url = "${{ github.event.inputs.url }}"
+          scraper = cloudscraper.create_scraper(browser={'browser':'chrome','platform':'windows','desktop':True})
+          try:
+              home = scraper.get("https://decrypt.day/", timeout=30)
+              print("HOME", home.status_code, len(home.content))
+          except Exception as e:
+              print("HOME_ERR", repr(e)[:120])
+          r = scraper.get(url, timeout=540, stream=True, allow_redirects=True)
+          print("FILE", r.status_code, r.headers.get('content-length'), r.headers.get('content-type'))
+          total = 0
+          with open("jkchess.ipa","wb") as f:
+              for chunk in r.iter_content(chunk_size=1024*512):
+                  if chunk:
+                      f.write(chunk); total += len(chunk)
+          print("TOTAL", total)
+          if total < 1000000:
+              with open("jkchess.ipa","rb") as f: print(f.read(300))
+              raise SystemExit(1)
+          PYEOF
+      - uses: actions/upload-artifact@v4
         with:
           name: jkchess-ipa
           path: jkchess.ipa
