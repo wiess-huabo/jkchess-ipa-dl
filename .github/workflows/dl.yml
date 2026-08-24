@@ -13,25 +13,36 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install
-        run: pip install -q cloudscraper
+        run: pip install -q playwright
       - name: Fetch
         run: |
           python - <<'PYEOF'
-          import cloudscraper, urllib.parse
+          import urllib.parse, time
           raw = "${{ github.event.inputs.url }}"
           url = urllib.parse.unquote(raw)
-          print("DECODED_URL", url[:80], "...")
-          scraper = cloudscraper.create_scraper(browser={'browser':'chrome','platform':'windows','desktop':True})
-          r = scraper.get(url, timeout=540, stream=True, allow_redirects=True)
-          print("FILE", r.status_code, r.headers.get('content-length'), r.headers.get('content-type'))
-          total = 0
-          with open("jkchess.ipa","wb") as f:
-              for chunk in r.iter_content(chunk_size=1024*512):
-                  if chunk:
-                      f.write(chunk); total += len(chunk)
-          print("TOTAL", total)
-          if total < 1000000 or r.status_code != 200:
-              with open("jkchess.ipa","rb") as f: print(f.read(300))
+          print("DECODED_OK", url[:60])
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              browser = p.chromium.launch(channel="chrome", headless=True)
+              ctx = browser.new_context(user_agent="Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
+              page = ctx.new_page()
+              try:
+                  page.goto("https://decrypt.day/", timeout=30000, wait_until="domcontentloaded")
+              except Exception as e:
+                  print("HOME_NAV", repr(e)[:100])
+              for _ in range(15):
+                  t = page.title()
+                  if "Just a moment" not in t and "Unavailable" not in t and "Attention" not in t:
+                      break
+                  time.sleep(2)
+              print("TITLE", page.title())
+              resp = ctx.request.get(url, timeout=600000)
+              data = resp.body()
+              print("FILE", resp.status, resp.headers.get("content-type"), len(data))
+              open("jkchess.ipa","wb").write(data)
+              browser.close()
+          if len(data) < 1000000 or resp.status != 200:
+              print(data[:300])
               raise SystemExit(1)
           PYEOF
       - uses: actions/upload-artifact@v4
