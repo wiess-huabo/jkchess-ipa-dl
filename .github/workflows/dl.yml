@@ -17,14 +17,11 @@ jobs:
       - name: Fetch
         run: |
           python - <<'PYEOF'
-          import cloudscraper, os
-          url = "${{ github.event.inputs.url }}"
+          import cloudscraper, urllib.parse
+          raw = "${{ github.event.inputs.url }}"
+          url = urllib.parse.unquote(raw)
+          print("DECODED_URL", url[:80], "...")
           scraper = cloudscraper.create_scraper(browser={'browser':'chrome','platform':'windows','desktop':True})
-          try:
-              home = scraper.get("https://decrypt.day/", timeout=30)
-              print("HOME", home.status_code, len(home.content))
-          except Exception as e:
-              print("HOME_ERR", repr(e)[:120])
           r = scraper.get(url, timeout=540, stream=True, allow_redirects=True)
           print("FILE", r.status_code, r.headers.get('content-length'), r.headers.get('content-type'))
           total = 0
@@ -33,7 +30,7 @@ jobs:
                   if chunk:
                       f.write(chunk); total += len(chunk)
           print("TOTAL", total)
-          if total < 1000000:
+          if total < 1000000 or r.status_code != 200:
               with open("jkchess.ipa","rb") as f: print(f.read(300))
               raise SystemExit(1)
           PYEOF
