@@ -15,46 +15,46 @@ jobs:
         with:
           python-version: '3.12'
       - name: Install
-        run: pip install -q cloudscraper
-      - name: Scrape page
+        run: pip install -q curl_cffi
+      - name: Scrape and download
         run: |
           python - <<'PYEOF'
-          import cloudscraper, re, json
+          import re, json, sys
+          from curl_cffi import requests
           appid = "${{ github.event.inputs.appid }}"
-          s = cloudscraper.create_scraper(browser={'browser':'chrome','platform':'windows','desktop':True})
+          s = requests.Session(impersonate="chrome124")
           page = s.get(f"https://decrypt.day/app/{appid}", timeout=90)
           print("PAGE", page.status_code, len(page.text))
           open("page.html","w",encoding="utf-8").write(page.text)
+          if page.status_code != 200 or "_cf_chl" in page.text:
+              print("STILL CHALLENGED - snippet:")
+              print(page.text[:500])
+              sys.exit(1)
           hrefs = re.findall(r'href="([^"]+)"', page.text)
-          cands = [h for h in hrefs if '.ipa' in h.lower() or 'download' in h.lower() or 'file' in h.lower()]
-          print("CANDIDATES:", json.dumps(cands[:20], indent=1))
-          open("cands.txt","w").write(json.dumps(cands))
-          PYEOF
-      - name: Upload page dump
-        uses: actions/upload-artifact@v4
-        with:
-          name: page-dump
-          path: |
-            page.html
-            cands.txt
-          retention-days: 7
-      - name: Download ipa
-        run: |
-          python - <<'PYEOF'
-          import cloudscraper, json
-          appid = "${{ github.event.inputs.appid }}"
-          cands = json.load(open("cands.txt"))
+          print("ALL HREFS:", json.dumps(hrefs[:40], indent=1))
+          cands = [h for h in hrefs if any(k in h.lower() for k in ['.ipa','download','dlink','file','get'])]
+          # 同时试常见直链模式
+          for pat in [f"https://decrypt.day/app/{appid}/download",
+                      f"https://decrypt.day/dl/{appid}",
+                      f"https://decrypt.day/download/{appid}"]:
+              try:
+                  r = s.get(pat, timeout=60)
+                  print("TRY", pat, r.status_code, r.headers.get('content-type'), r.headers.get('content-length'))
+                  if r.status_code == 200:
+                      ct = (r.headers.get('content-type') or '').lower()
+                      if 'ipa' in ct or 'octet-stream' in ct or 'zip' in ct:
+                          cands = [pat]
+                          break
+              except Exception as e:
+                  print("TRY fail", pat, e)
           if not cands:
-              raise SystemExit("no candidate links found - check page-dump artifact")
-          s = cloudscraper.create_scraper(browser={'browser':'chrome','platform':'windows','desktop':True})
-          # 重新走一遍页面拿会话 cookie
-          s.get(f"https://decrypt.day/app/{appid}", timeout=90)
+              print("NO CANDIDATES"); sys.exit(1)
           url = cands[0]
           if url.startswith('/'): url = 'https://decrypt.day' + url
           print("URL:", url[:120])
           with open("jkchess.ipa","wb") as f:
-              r = s.get(url, timeout=180, stream=True, allow_redirects=True)
-              print("GET", r.status_code, r.headers.get('content-length'))
+              r = s.get(url, timeout=600, stream=True, allow_redirects=True)
+              print("GET", r.status_code, r.headers.get('content-length'), r.headers.get('content-type'))
               r.raise_for_status()
               total = 0
               for chunk in r.iter_content(1024*512):
@@ -62,8 +62,16 @@ jobs:
                       f.write(chunk); total += len(chunk)
           print("TOTAL", total)
           if total < 10000000:
-              raise SystemExit("file too small - download failed")
+              raise SystemExit("file too small")
           PYEOF
+      - name: Upload page dump
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: page-dump2
+          path: |
+            page.html
+          retention-days: 7
       - name: Upload ipa
         uses: actions/upload-artifact@v4
         with:
