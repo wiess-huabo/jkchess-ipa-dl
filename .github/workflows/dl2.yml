@@ -2,9 +2,9 @@ name: dl2
 on:
   workflow_dispatch:
     inputs:
-      appid:
-        description: 'decrypt.day app id'
-        default: '1614727371'
+      query:
+        description: 'search keyword'
+        default: 'JKChess'
         required: true
 jobs:
   fetch:
@@ -16,65 +16,73 @@ jobs:
           python-version: '3.12'
       - name: Install
         run: pip install -q curl_cffi
-      - name: Scrape and download
+      - name: Search and download
         run: |
           python - <<'PYEOF'
-          import re, json, sys
+          import re, json, sys, urllib.parse
           from curl_cffi import requests
-          appid = "${{ github.event.inputs.appid }}"
+          q = "${{ github.event.inputs.query }}"
           s = requests.Session(impersonate="chrome124")
-          page = s.get(f"https://decrypt.day/app/{appid}", timeout=90)
-          print("PAGE", page.status_code, len(page.text))
-          open("page.html","w",encoding="utf-8").write(page.text)
-          if page.status_code != 200 or "_cf_chl" in page.text:
-              print("STILL CHALLENGED - snippet:")
-              print(page.text[:500])
-              sys.exit(1)
-          hrefs = re.findall(r'href="([^"]+)"', page.text)
-          print("ALL HREFS:", json.dumps(hrefs[:40], indent=1))
-          cands = [h for h in hrefs if any(k in h.lower() for k in ['.ipa','download','dlink','file','get'])]
-          # 同时试常见直链模式
-          for pat in [f"https://decrypt.day/app/{appid}/download",
-                      f"https://decrypt.day/dl/{appid}",
-                      f"https://decrypt.day/download/{appid}"]:
+          base = "https://decrypt.day"
+          appids = set()
+          search_urls = [
+              f"{base}/?s={urllib.parse.quote(q)}",
+              f"{base}/search?q={urllib.parse.quote(q)}",
+              f"{base}/search/{urllib.parse.quote(q)}",
+              f"{base}/?s={urllib.parse.quote('金铲铲')}",
+              f"{base}/?s={urllib.parse.quote('tencent tft')}",
+          ]
+          for su in search_urls:
               try:
-                  r = s.get(pat, timeout=60)
-                  print("TRY", pat, r.status_code, r.headers.get('content-type'), r.headers.get('content-length'))
-                  if r.status_code == 200:
-                      ct = (r.headers.get('content-type') or '').lower()
-                      if 'ipa' in ct or 'octet-stream' in ct or 'zip' in ct:
-                          cands = [pat]
-                          break
+                  r = s.get(su, timeout=60)
+                  ids = re.findall(r'/app/(\d{5,12})', r.text)
+                  print("SEARCH", su[:60], r.status_code, len(r.text), "ids:", sorted(set(ids)))
+                  appids.update(ids)
+                  if su.endswith(urllib.parse.quote(q)) or 's=' in su:
+                      open("search_page.html","w",encoding="utf-8").write(r.text)
               except Exception as e:
-                  print("TRY fail", pat, e)
-          if not cands:
-              print("NO CANDIDATES"); sys.exit(1)
-          url = cands[0]
-          if url.startswith('/'): url = 'https://decrypt.day' + url
-          print("URL:", url[:120])
-          with open("jkchess.ipa","wb") as f:
-              r = s.get(url, timeout=600, stream=True, allow_redirects=True)
-              print("GET", r.status_code, r.headers.get('content-length'), r.headers.get('content-type'))
-              r.raise_for_status()
-              total = 0
-              for chunk in r.iter_content(1024*512):
-                  if chunk:
-                      f.write(chunk); total += len(chunk)
-          print("TOTAL", total)
-          if total < 10000000:
-              raise SystemExit("file too small")
+                  print("ERR", su[:60], e)
+          print("FOUND IDS:", sorted(appids))
+          json.dump(sorted(appids), open("ids.json","w"))
+          if not appids:
+              print("NO APPS FOUND - check search_page.html")
+              sys.exit(1)
           PYEOF
-      - name: Upload page dump
+      - name: Upload search dump
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: page-dump2
+          name: search-dump
           path: |
-            page.html
+            search_page.html
+            ids.json
           retention-days: 7
-      - name: Upload ipa
+      - name: Open app pages
+        run: |
+          python - <<'PYEOF'
+          import json, re
+          from curl_cffi import requests
+          s = requests.Session(impersonate="chrome124")
+          ids = json.load(open("ids.json"))
+          cands = []
+          for appid in ids:
+              r = s.get(f"https://decrypt.day/app/{appid}", timeout=60)
+              ok = 'not found' not in r.text.lower()
+              print("APP", appid, r.status_code, len(r.text), "ok" if ok else "MISSING")
+              if ok:
+                  open(f"app_{appid}.html","w",encoding="utf-8").write(r.text)
+                  hrefs = re.findall(r'href="([^"]+)"', r.text)
+                  c = [h for h in hrefs if any(k in h.lower() for k in ['.ipa','download','dlink','file'])]
+                  print("  links:", c[:10])
+                  cands.append((appid, c))
+          json.dump(cands, open("cands.json","w"))
+          PYEOF
+      - name: Upload app dumps
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: jkchess-ipa
-          path: jkchess.ipa
+          name: app-dump
+          path: |
+            app_*.html
+            cands.json
           retention-days: 7
